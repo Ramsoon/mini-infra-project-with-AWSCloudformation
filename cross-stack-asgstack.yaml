@@ -1,0 +1,106 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Auto Scaling Group with Launch Template running Apache HTTPD,
+  Integrated with SSM Session Manageer for secure access, and 
+  configured to register with an existing ALB Target Group.
+
+Parameters:
+  VpcName:
+    Type: String
+    Description: "Name of the existing VPC stack (used for cross-stack references)"
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+
+Resources:
+# IAM Role for EC2 to allow SSM Session Manager access
+  EC2SSMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${VpcName}-EC2SSMRole"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  # Instance Profile for EC2 instances to use the IAM Role
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${VpcName}-EC2InstanceProfile"
+      Roles:
+        - !Ref EC2SSMRole
+
+  # Launch Template for Auto Scaling Group
+  WebServerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${VpcName}-WebServerLaunchTemplate"
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId # Amazon Linux 2 AMI (HVM), SSD Volume Type - Update as needed
+        InstanceType: t3.micro
+        IamInstanceProfile:
+          Name: !Ref EC2InstanceProfile
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            if command -v dnf &> /dev/null; then
+              PACKAGE_MANAGER="dnf"
+            else
+              PACKAGE_MANAGER="yum"
+            fi
+            $PACKAGE_MANAGER update -y
+            $PACKAGE_MANAGER install -y httpd
+            systemctl start httpd
+            systemctl enable httpd
+            echo "Welcome to the Web Server in ${VpcName}!" > /var/www/html/index.html
+
+  # Auto Scaling Group to manage EC2 instances running Apache HTTPD
+  WebServerASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier:
+        !Split 
+          - ","
+          - !ImportValue
+              Fn::Sub: '${VpcName}-PublicSubnet1Id'
+      AutoScalingGroupName: !Sub "${VpcName}-WebServerASG"
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WebServerLaunchTemplate
+        Version: !GetAtt WebServerLaunchTemplate.LatestVersionNumber
+      MinSize: 2
+      MaxSize: 3
+      DesiredCapacity: 2
+      TargetGroupARNs:
+        - !ImportValue
+          Fn::Sub: '${VpcName}-TargetGroupARN' #reference to the Target Group ARN exported from the ALB stack
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 180
+      Tags:
+        - Key: Name
+          Value: !Sub "${VpcName}-WebServerInstance"
+          PropagateAtLaunch: true
+
+Outputs:
+  AutoScalingGroupName:
+    Description: "Name of the Auto Scaling Group"
+    Value: !Ref WebServerASG
+    Export:
+      Name: !Sub "${VpcName}-AutoScalingGroupName"
+  
+  LaunchTemplateId:
+    Description: "ID of the Launch Template"
+    Value: !Ref WebServerLaunchTemplate
+    Export:
+      Name: !Sub "${VpcName}-LaunchTemplateId"
+
+  InstanceProfileName:
+    Description: "Name of the EC2 Instance Profile for SSM access"
+    Value: !Ref EC2InstanceProfile
+    Export:
+      Name: !Sub "${VpcName}-InstanceProfileName"

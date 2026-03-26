@@ -1,0 +1,69 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Deploys an ALB in a separate stack  with a target group in existing VPC Public subnets.
+
+Parameters:
+  VpcName:
+    Type: String
+    Description: "Name of the existing VPC (e.g., MyVPC)"
+
+Resources:
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub "${VpcName}-ALB"
+      Subnets:
+        !Split 
+          - ","
+          - !ImportValue
+              Fn::Sub: '${VpcName}-PublicSubnet1Id'
+      SecurityGroups:
+         - !ImportValue
+             Fn::Sub: '${VpcName}-LoadBalancerSGId'
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      Tags:
+        - Key: Name
+          Value: !Sub "${VpcName}-ALB"
+  # Target Group
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${VpcName}-TargetGroup"
+      Port: 80
+      Protocol: HTTP
+      VpcId: !ImportValue
+        Fn::Sub: '${VpcName}-VPCId'
+      TargetType: instance
+      HealthCheckProtocol: HTTP
+      HealthCheckPort: "80"
+      HealthCheckPath: /
+      Matcher:
+        HttpCode: 200-399
+      Tags:
+        - Key: Name
+          Value: !Sub "${VpcName}-TargetGroup"
+
+  # Listener
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+Outputs:
+  ALBDNSName:
+    Description: "DNS Name of the ALB"
+    Value: !GetAtt ALB.DNSName
+    Export:
+      Name: !Sub "${VpcName}-ALBDNSName"
+  TargetGroupARN:
+    Description: "ARN of the Target Group"
+    Value: !Ref TargetGroup
+    Export:
+      Name: !Sub "${VpcName}-TargetGroupARN"
